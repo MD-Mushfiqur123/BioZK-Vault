@@ -41,3 +41,11 @@ Prepared from the 2025-2026 literature sweep. Each entry: the attack question, t
 ## R10. "Wet-lab validation?"
 
 **Answer:** This is a methods paper (Nature Methods target): computational validation triage (external cohort replication, eQTL/colocalization concordance, structural triage) with explicit hypothesis-generating framing. No therapeutic claims are made.
+
+## R11. "Your norm gate misses most poisoning strategies — so what does the ZK layer buy?"
+
+**Answer:** The claim is precise and we state it exactly: the ZK layer makes the norm bound *sound* — no client can present an update whose proved norm differs from the one it computed, and every accepted update satisfies ‖step‖² ≤ τ². Measured honestly (20-seed run, `results_summary_main.json`): gradient scaling is increasingly detectable with scale (detector AUC 0.62 at 2× → 0.94 at 64× of an honest-median update); norm-plausible strategies (label-flip, calibrated backdoor, honest-RMS synthetic payloads) are indistinguishable by norm alone (AUC ≈ 0.48) and are reported as norm-gate-orthogonal, not hidden. This mirrors the security community's consensus that norm bounding is necessary but not sufficient; our contribution is removing the *trust* in the reported norm, and the paper claims nothing further. Complementary defenses are cited as required and listed as future work.
+
+## R12. "Your DP baseline doesn't degrade at paper scale — is DP even doing anything?"
+
+**Answer:** At the tested paper-scale effect sizes, DP-FedAvg AUPRC is statistically indistinguishable from the noise-free arms (overlapping CIs) — we say so plainly in §6.1 rather than fitting a story. The expected collapse reproduces in the small-scale configuration (0.380 → 0.256 at ε=10). The honest conclusion is that the synthetic panel's effect sizes are too weak to expose the DP/noise trade-off at head width 512; establishing the degradation curve is a stated open item, and the real-data phenotype joins (IGSR) are the intended replacement for synthetic effect tuning.

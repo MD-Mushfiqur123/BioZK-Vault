@@ -63,6 +63,10 @@ AUROC, external-cohort replication rate.
   split (instrument with Nsight Compute; cf. ZKProphet 2025).
 - Hardware tiers: consumer GPU (24 GB), workstation (96 GB), CPU-only.
 - Verify time target: < 100 ms per round proof on laptop-class CPU.
+  Status: measured CPU SingleVerifier verify = 1.08 s incl. parameter
+  load at k=11 (`paper/bench_prod_shapes.csv`) — target not met on the
+  default path; the optimized verifier is the deferred item, numbers
+  are reported as measured per the no-100%-claims rule.
 
 ## Reproducibility
 
