@@ -1,0 +1,9 @@
+[project]
+name = "biozk-vault"
+version = "0.1.0"
+description = "Verifiable privacy-preserving federated fine-tuning of genomic foundation models (Stage 1 scaffold)"
+requires-python = ">=3.10"
+dependencies = ["numpy", "cryptography"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
