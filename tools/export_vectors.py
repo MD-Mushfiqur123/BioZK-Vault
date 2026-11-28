@@ -16,6 +16,14 @@ from pathlib import Path
 
 import numpy as np
 
+from biozk.poseidon2 import (
+    hash_pair,
+    leaf_hash,
+    merkle_proof_field,
+    merkle_root_field,
+    permute,
+    verify_merkle_proof_field,
+)
 from biozk.qlora import S, QuantizedLoRALinear
 from biozk.packing import BASES_PER_ELEMENT, BN254_P, decode_sequence, encode_sequence
 
@@ -155,6 +163,44 @@ def export_c3() -> list[dict]:
     return cases
 
 
+def export_c1() -> dict:
+    """Poseidon2 permutation vectors + a field-Merkle inclusion case."""
+    rng = np.random.default_rng(991)
+    perms = []
+    for name in ("zero", "ones", "mixed"):
+        if name == "zero":
+            state = [0] * 5
+        elif name == "ones":
+            state = [1] * 5
+        else:
+            state = [int(x) for x in rng.integers(0, 1 << 32, 5)]
+        perms.append({"name": name, "state_in": [dec(x) for x in state],
+                      "state_out": [dec(x) for x in permute(state)]})
+
+    site_f = 7
+    target = 5
+    rng_leaf = np.random.default_rng(7)
+    all_elements = [int(x) for x in rng_leaf.integers(1, 1 << 16, 32)]
+    leaves = [leaf_hash(site_f, i, all_elements[4 * i:4 * i + 4]) for i in range(8)]
+    root = merkle_root_field(leaves)
+    elements = all_elements[4 * target:4 * target + 4]
+    siblings, bits = merkle_proof_field(leaves, target)
+    assert verify_merkle_proof_field(leaves[target], siblings, bits, root)
+    return {
+        "permutations": perms,
+        "merkle": {
+            "site_f": site_f,
+            "elements": elements,
+            "block_index": target,
+            "leaf": dec(leaves[target]),
+            "siblings": [dec(s) for s in siblings],
+            "bits": bits,
+            "root": dec(root),
+            "all_leaves": [dec(x) for x in leaves],
+        },
+    }
+
+
 def main() -> None:
     VEC_DIR.mkdir(parents=True, exist_ok=True)
     doc = {
@@ -167,11 +213,17 @@ def main() -> None:
         "c0_packing": export_c0(),
         "c2_step": export_c2(),
         "c3_norm": export_c3(),
+        "c1_provenance": export_c1(),
     }
     out = VEC_DIR / "vectors.json"
     out.write_text(json.dumps(doc, indent=1))
+    import shutil
+
+    shutil.copyfile(Path(__file__).resolve().parents[1] / "biozk" / "poseidon2_params.json",
+                    VEC_DIR / "poseidon2_params.json")
     print(f"wrote {out} ({out.stat().st_size} bytes)")
-    print(f"c0 cases: {len(doc['c0_packing'])}, c2: {len(doc['c2_step'])}, c3: {len(doc['c3_norm'])}")
+    print(f"c0 cases: {len(doc['c0_packing'])}, c2: {len(doc['c2_step'])}, "
+          f"c3: {len(doc['c3_norm'])}, c1: {len(doc['c1_provenance']['permutations'])} perms + merkle")
 
 
 if __name__ == "__main__":
