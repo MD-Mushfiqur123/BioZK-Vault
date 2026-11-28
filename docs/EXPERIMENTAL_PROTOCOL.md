@@ -44,6 +44,18 @@ AUROC, external-cohort replication rate.
   synthetic-data poisoning; report detection TPR at FPR=1% and
   round-level rejection rates. No "100%" claims: report exact
   CIs.
+- Measured honestly (20-seed synthetic run, `paper/results_summary_main.json`):
+  the proved norm gate bounds every accepted update, but norm-plausible
+  strategies (label-flip, calibrated backdoor, synthetic payloads drawn
+  from the honest update RMS) are indistinguishable by norm alone
+  (detector AUC ~ 0.48) — these are norm-gate-orthogonal and require
+  complementary defenses (per-client self-baselines, semantic checks,
+  robust aggregation). Gradient scaling is detectable as scale grows
+  (detector AUC 0.62 at 2x -> 0.94 at 64x of an honest-median update);
+  at 1% FPR the empirical global threshold sits above the entire
+  heavy-tailed honest range, so fixed-threshold TPR is 0 at every
+  tested scale — the operating curve, not a single TPR point, is the
+  reported result.
 
 ## Systems benchmarks
 
