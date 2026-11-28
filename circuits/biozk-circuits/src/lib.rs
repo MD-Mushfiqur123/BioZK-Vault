@@ -23,9 +23,11 @@
 //! not a circuit redesign.
 
 pub mod arena;
+pub mod c1;
 pub mod divclip;
 pub mod lane;
 pub mod norm;
+pub mod poseidon2;
 pub mod step;
 
 use pasta_curves::pallas;

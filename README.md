@@ -40,8 +40,8 @@ cd circuits && cargo test           # 6 cross-checks: circuits == Python vectors
 ## Roadmap
 
 - [x] Stage 1: reference implementation (packing, provenance, bounded LoRA, masked aggregation)
-- [x] Stage 2 (core): C0 lane decomposition, C2 floor-div/clip gadgets + composed training step, C3 norm bound — all MockProver-verified against Python vectors (pallas field; BN254 swap is a backend change)
+- [x] Stage 2 (core): C0 lane decomposition, C1 Poseidon2 provenance circuit (field-Merkle inclusion), C2 floor-div/clip gadgets + composed training step, C3 norm bound — all MockProver-verified against Python vectors (pallas field; BN254 swap is a backend change)
 - [x] Stage 3 (core): five-arm experimental harness with privacy/integrity attacks and rare-bin AUPRC endpoints; synthetic panels + optional IGSR VCF loader
-- [ ] Stage 2 (remaining): C1 provenance circuit (Poseidon2), folding/IVC (Nova/Sangria), ICICLE GPU prover, production-shape C2, real IPA proof roundtrip
+- [ ] Stage 2 (remaining): folding/IVC (Nova/Sangria), ICICLE GPU prover, production-shape C2, real IPA proof roundtrip
 - [ ] Stage 3 (full): 1000G/TCGA real-data runs per `docs/EXPERIMENTAL_PROTOCOL.md`, paper-scale seeds
 - [ ] Stage 4: manuscript finalization per `paper/PAPER_DRAFT.md`
