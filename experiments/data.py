@@ -11,6 +11,7 @@ full paper runs (network fetch is explicit and cached, never implicit).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import gzip
 
 import numpy as np
 
@@ -70,6 +71,7 @@ def synthetic_panel(
     n_variants: int = 2000,
     n_causal_rare: int = 20,
     seed: int = 0,
+    head_features: int | None = None,
 ) -> Panel:
     """Five-ancestry synthetic panel with a rare-variant disease model.
 
@@ -78,6 +80,10 @@ def synthetic_panel(
     population-specific frequency jitter so no variant is equally common
     everywhere. Causal variants are drawn only from the rare bin, with
     population-skewed penetrance (the pan-ancestry discovery signal).
+
+    `head_features` restricts the LoRA head (and thus the variant-ranking
+    endpoint) to the first N variants; causal variants are then drawn from
+    that window so every causal variant is rankable by the head.
     """
     rng = np.random.default_rng(seed)
     n_silos = len(SUPERPOPULATIONS)
@@ -92,6 +98,8 @@ def synthetic_panel(
     )
 
     rare_idx = np.flatnonzero(kind == "rare")
+    if head_features is not None:
+        rare_idx = rare_idx[rare_idx < head_features]
     causal = rng.choice(rare_idx, size=min(n_causal_rare, len(rare_idx)), replace=False)
     effect = rng.normal(0, 1.0, len(causal)) + 1.5
 
@@ -125,22 +133,25 @@ def load_igsr_vcf(vcf_path: str, panel_path: str, cache_dir: str = "data/cache")
     `vcf_path` may be a local file; the IGSR site URLs are documented but
     never fetched implicitly. `panel_path` is the integrated_call_samples
     panel file mapping sample -> population. Genotypes are dosage-encoded;
-    variants with any missing genotype are dropped.
+    variants with any missing genotype are dropped. .gz inputs are
+    transparently decompressed.
     """
     pops: dict[str, str] = {}
     with open(panel_path, encoding="utf-8") as fh:
         for line in fh:
-            if line.startswith(("#", "panel")) or not line.strip():
-                header = line.split()
+            if (line.startswith(("#", "panel", "sample")) or not line.strip()):
                 continue
             parts = line.split()
             if len(parts) >= 3:
-                pops[parts[0]] = parts[2]
+                # The v3 panel columns are sample / pop / super_pop / gender;
+                # resolve the silo key to a super-population either way.
+                pops[parts[0]] = parts[2] if parts[2] in SUPERPOPULATIONS else parts[1]
 
     super_of = {p: sp for sp, ps in SUPERPOPULATIONS.items() for p in ps}
     samples: list[str] = []
     rows: list[np.ndarray] = []
-    with open(vcf_path, encoding="utf-8") as fh:
+    opener = gzip.open if str(vcf_path).endswith(".gz") else open
+    with opener(vcf_path, "rt", encoding="utf-8") as fh:
         for line in fh:
             if line.startswith("##"):
                 continue
@@ -165,7 +176,11 @@ def load_igsr_vcf(vcf_path: str, panel_path: str, cache_dir: str = "data/cache")
 
     silos: dict[str, Silo] = {}
     for sp in SUPERPOPULATIONS:
-        idx = [i for i, s in enumerate(samples) if super_of.get(pops.get(s, ""), "") == sp]
+        def _silo_of(sample: str) -> str:
+            v = pops.get(sample, "")
+            return v if v in SUPERPOPULATIONS else super_of.get(v, "")
+
+        idx = [i for i, s in enumerate(samples) if _silo_of(s) == sp]
         if not idx:
             continue
         Xs = X[idx]

@@ -1,0 +1,4 @@
+batch,d_in,out_f,rank,vars,constraints,k,mock_ok,mock_ms,ipa_ok,proof_bytes,setup_ms,prove_ms,verify_ms
+2,4,3,2,744,519,11,true,343,true,17984,563,479,1082
+2,8,4,2,1200,827,12,true,1206,not-run,,,,,
+4,16,8,4,4776,3299,14,true,38198,not-run,,,,,

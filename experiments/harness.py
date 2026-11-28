@@ -63,10 +63,11 @@ def _stable_seed(site_id: str, round_idx: int) -> int:
     return int.from_bytes(h[:4], "big")
 
 
-def _make_client(silo, sequencer_sk: bytes, round_idx: int, batch: int = 16):
+def _make_client(silo, sequencer_sk: bytes, round_idx: int, in_features: int | None = None,
+                 batch: int = 16):
     blocks = [[int(v) for v in chunk] for chunk in np.array_split(silo.X[0][:64], 4)]
     bundle, proofs = build_provenance(silo.name, blocks, sequencer_sk)
-    x_q = (silo.X[:batch, :].astype(np.float64) / 2.0 * 256).round().astype(np.int64)
+    x_q = (silo.X[:batch, :in_features].astype(np.float64) / 2.0 * 256).round().astype(np.int64)
     y_q = (silo.labels[:batch] * 256).astype(np.int64).reshape(-1, 1)
     return Client(silo.name, blocks, x_q, y_q, bundle, proofs,
                   _stable_seed(silo.name, round_idx).to_bytes(16, "big"))
@@ -165,7 +166,7 @@ def run_arm(
     """Run one arm on one panel/seed and return all endpoints."""
     sequencer_sk, sequencer_pk = generate_signing_key()
     model = QuantizedLoRALinear(in_features, 1, rank, seed=seed)
-    clients = [_make_client(panel.silos[name], sequencer_sk, 0)
+    clients = [_make_client(panel.silos[name], sequencer_sk, 0, in_features)
                for name in panel.train_silos]
 
     honest_norms: list[int] = []
@@ -183,9 +184,12 @@ def run_arm(
         round_logits = np.stack([pre, post])
 
     var_scores = variant_ranking_scores(model)
-    rare = rare_mask(panel.variant_maf)
-    causal = np.zeros(len(panel.variant_maf), dtype=bool)
-    causal[panel.causal] = True
+    # The head ranks the first `in_features` variants only; restrict the
+    # endpoint masks to that window (causal variants are drawn inside it).
+    maf_head = panel.variant_maf[:in_features]
+    rare = rare_mask(maf_head)
+    causal = np.zeros(len(maf_head), dtype=bool)
+    causal[panel.causal[panel.causal < in_features]] = True
     idx = np.flatnonzero(rare)
     pos = causal[idx]
 
@@ -197,6 +201,7 @@ def run_arm(
         if pos.any() and (~pos).any() else None,
         "rejected_updates": sorted(set(rejected_total)),
         "honest_norms": honest_norms,
+        "variant_scores": var_scores.tolist(),
         "round_logits": round_logits.tolist() if round_logits is not None else None,
     }
     out.update(_holdout_metrics(model, panel, in_features))
@@ -225,7 +230,7 @@ def single_round_published(
     """
     sequencer_sk, sequencer_pk = generate_signing_key()
     model = QuantizedLoRALinear(in_features, 1, rank, seed=seed)
-    clients = {name: _make_client(panel.silos[name], sequencer_sk, 0)
+    clients = {name: _make_client(panel.silos[name], sequencer_sk, 0, in_features)
                for name in panel.train_silos}
     published = []
     target_x_q = clients[target_silo].x_q
@@ -241,7 +246,7 @@ def single_round_published(
 
     for rnd in range(2):
         pre = model.forward(candidates)
-        db, da, _, _, pub = _train_round(model, list(clients.values()), 2, 1, 1,
+        db, da, _, _, pub = _train_round(model, list(clients.values()), 1, 1, 1,
                                          arm, None, NORM_TAU_SQ, sequencer_pk)
         model.apply_update(db, da, 1, 1)
         post = model.forward(candidates)
@@ -253,5 +258,6 @@ def single_round_published(
         "client_x_q": {name: clients[name].x_q for name in clients},
         "mia_labels": labels,
         "mia_logits": np.stack([pre, post]),
+        "mia_candidates": candidates,
         "model": model,
     }

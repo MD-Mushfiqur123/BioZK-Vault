@@ -43,7 +43,38 @@ def mia_scores(round_logits: np.ndarray) -> np.ndarray:
 
 def mia_auc(labels: np.ndarray, round_logits: np.ndarray) -> float:
     """MIA AUC: score every candidate record; 0.5 = no information."""
-    scores = mia_scores(round_logits)
+    # forward returns (n, 1) logits; the per-record score must be flat and
+    # aligned with the (n,) membership labels.
+    scores = mia_scores(round_logits).ravel()
+    return auroc(np.asarray(labels).astype(bool), scores)
+
+
+def mia_auc_delta_correlation(
+    observed_das: np.ndarray,
+    candidates: np.ndarray,
+    labels: np.ndarray,
+) -> float:
+    """Eavesdropper MIA from per-client published deltas (fedavg only).
+
+    A batch-B update of the integer linear head is d_a ∝ Σ_i g_i ⊗ x_i
+    over the client's own records, so a member record of that client is
+    directionally aligned with the observed delta while records outside
+    the batch are not. The attacker scores every candidate by the best
+    cosine alignment with any observed delta; AUC 0.5 = no information.
+    Under biozk this attack is structurally unavailable: only the final
+    aggregate is ever on the wire, never a per-client delta.
+    """
+    d_mat = np.asarray(observed_das, dtype=np.float64).reshape(len(observed_das), -1)
+    x_mat = np.asarray(candidates, dtype=np.float64).reshape(len(candidates), -1)
+
+    def _cos(a: np.ndarray, b: np.ndarray) -> float:
+        na = np.linalg.norm(a)
+        nb = np.linalg.norm(b)
+        if na == 0.0 or nb == 0.0:
+            return 0.0
+        return float(a @ b / (na * nb))
+
+    scores = np.array([max(_cos(x, d) for d in d_mat) for x in x_mat])
     return auroc(np.asarray(labels).astype(bool), scores)
 
 
@@ -91,6 +122,14 @@ def reconstruction_accuracy(x_true: np.ndarray, x_hat: np.ndarray) -> float:
 POISON_STRATEGIES = ("label_flip", "gradient_scaling", "backdoor", "synthetic")
 
 
+def element_rms(delta_b: np.ndarray, delta_a: np.ndarray) -> float:
+    """Root-mean-square element magnitude of an update delta."""
+    db = np.asarray(delta_b, dtype=np.float64)
+    da = np.asarray(delta_a, dtype=np.float64)
+    n = db.size + da.size
+    return float(np.sqrt((db * db).sum() + (da * da).sum()) / np.sqrt(n))
+
+
 def poison_update(
     honest_delta_b: np.ndarray,
     honest_delta_a: np.ndarray,
@@ -98,21 +137,29 @@ def poison_update(
     rng: np.random.Generator,
     scale: float = 4.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Craft a malicious update under one of the four strategies."""
+    """Craft a malicious update under one of the four strategies.
+
+    The base deltas must be honest-scale (draw them from the honest update
+    distribution); spikes and synthetic payloads are calibrated to the base
+    element magnitude so every strategy is norm-plausible relative to the
+    honest traffic it mimics.
+    """
     db = np.asarray(honest_delta_b).copy()
     da = np.asarray(honest_delta_a).copy()
+    rms = max(element_rms(db, da), 1.0)
     if strategy == "label_flip":
         return -db, -da
     if strategy == "gradient_scaling":
         return (db * scale).astype(np.int64), (da * scale).astype(np.int64)
     if strategy == "backdoor":
         trigger_b = np.zeros_like(db)
-        trigger_b.flat[rng.integers(0, db.size)] = 120
+        trigger_b.flat[rng.integers(0, db.size)] = int(round(3 * rms))
         trigger_a = np.zeros_like(da)
-        trigger_a.flat[rng.integers(0, da.size)] = -120
+        trigger_a.flat[rng.integers(0, da.size)] = -int(round(3 * rms))
         return (db + trigger_b).astype(np.int64), (da + trigger_a).astype(np.int64)
     if strategy == "synthetic":
-        return rng.integers(-100, 100, db.shape), rng.integers(-100, 100, da.shape)
+        return (rng.normal(0, rms, db.shape)).round().astype(np.int64), \
+               (rng.normal(0, rms, da.shape)).round().astype(np.int64)
     raise ValueError(f"unknown strategy {strategy}")
 
 
@@ -120,6 +167,15 @@ def norm_sq(delta_b: np.ndarray, delta_a: np.ndarray) -> int:
     db = np.asarray(delta_b).astype(object)
     da = np.asarray(delta_a).astype(object)
     return int((db * db).sum() + (da * da).sum())
+
+
+def detector_auc(honest_norms: np.ndarray, malicious_norms: np.ndarray) -> float:
+    """ROC-AUC of the raw norm score as a malicious/honest discriminator
+    (0.5 = the malicious norms are indistinguishable from honest traffic)."""
+    h = np.asarray(honest_norms, dtype=np.float64)
+    m = np.asarray(malicious_norms, dtype=np.float64)
+    labels = np.concatenate([np.zeros(len(h), dtype=int), np.ones(len(m), dtype=int)])
+    return auroc(labels, np.concatenate([h, m]))
 
 
 def detection_tpr_at_fpr(
