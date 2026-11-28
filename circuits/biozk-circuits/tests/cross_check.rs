@@ -3,6 +3,8 @@
 //! executed semantics of the Stage-1 Python reference.
 
 use biozk_circuits::arena::{ArenaCircuit, ArenaPlan, Cons};
+use biozk_circuits::c1::{C1Circuit, C1Witness};
+use biozk_circuits::poseidon2::load_params;
 use biozk_circuits::divclip::{
     clip_sym, clip_witness, python_floor_div, ClipTestCase, CLIP_TEST_H, FLOORDIV_TEST_C, FloorDivTestCase,
 };
@@ -11,6 +13,10 @@ use biozk_circuits::norm::{limbs, norm_sq, NormCircuit};
 use biozk_circuits::step::{StepCircuit, StepWitness, BATCH, D_IN, OUT_F, RANK};
 use biozk_circuits::{decimal_to_f, f, signed_to_f, F};
 use halo2_proofs::{arithmetic::Field, dev::MockProver};
+
+fn dec_vec(v: &[serde_json::Value]) -> Vec<F> {
+    v.iter().map(|x| decimal_to_f(x.as_str().unwrap())).collect()
+}
 
 fn load_vectors() -> serde_json::Value {
     let raw = include_str!("../vectors/vectors.json");
@@ -229,4 +235,113 @@ fn c2_composed_step_matches_python() {
             assert!(prover.verify().is_err(), "tampered y must be rejected for {}", case["name"]);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// C1: Poseidon2 provenance circuit
+// ---------------------------------------------------------------------------
+
+fn c1_merkle_case(doc: &serde_json::Value) -> serde_json::Value {
+    doc["c1_provenance"]["merkle"].clone()
+}
+
+#[test]
+fn c1_poseidon2_permutation_matches_python() {
+    let doc = load_vectors();
+    let params = load_params();
+    for pv in doc["c1_provenance"]["permutations"].as_array().unwrap() {
+        let inp = dec_vec(pv["state_in"].as_array().unwrap());
+        let expected = dec_vec(pv["state_out"].as_array().unwrap());
+        assert_eq!(params.permute(&inp), expected, "perm {}", pv["name"].as_str().unwrap());
+    }
+}
+
+#[test]
+fn c1_leaf_sponge_and_auth_path_match_python() {
+    let doc = load_vectors();
+    let m = c1_merkle_case(&doc);
+    let params = load_params();
+    let site = m["site_f"].as_u64().unwrap();
+    let idx = m["block_index"].as_u64().unwrap();
+    let elements: Vec<u64> =
+        m["elements"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect();
+
+    let leaf = params.leaf_hash(f(site), f(idx), &elements);
+    assert_eq!(leaf, decimal_to_f(m["leaf"].as_str().unwrap()), "leaf sponge parity");
+
+    let siblings: Vec<F> = dec_vec(m["siblings"].as_array().unwrap());
+    let bits: Vec<u64> = m["bits"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect();
+    let mut current = leaf;
+    for (sib, &b) in siblings.iter().zip(&bits) {
+        current = if b == 0 { params.hash_pair(current, *sib) } else { params.hash_pair(*sib, current) };
+    }
+    assert_eq!(current, decimal_to_f(m["root"].as_str().unwrap()), "root parity");
+}
+
+#[test]
+fn c1_inclusion_circuit_accepts_honest_path() {
+    let doc = load_vectors();
+    let m = c1_merkle_case(&doc);
+    let site = m["site_f"].as_u64().unwrap();
+    let idx = m["block_index"].as_u64().unwrap();
+    let elements: [u64; 4] = m["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_u64().unwrap())
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let siblings: [F; 3] = dec_vec(m["siblings"].as_array().unwrap()).try_into().unwrap();
+    let bits: [u64; 3] =
+        m["bits"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect::<Vec<_>>().try_into().unwrap();
+    let root = decimal_to_f(m["root"].as_str().unwrap());
+
+    let witness = C1Witness::build(site, idx, elements, siblings, bits);
+    assert_eq!(witness.root(), root, "software witness root must equal vector root");
+    let circuit = C1Circuit { witness };
+    let prover = MockProver::<F>::run(10, &circuit, vec![vec![root]]).expect("synthesis");
+    prover.verify().expect("c1 inclusion circuit should accept the honest path");
+}
+
+#[test]
+fn c1_inclusion_circuit_rejects_tampering() {
+    let doc = load_vectors();
+    let m = c1_merkle_case(&doc);
+    let site = m["site_f"].as_u64().unwrap();
+    let idx = m["block_index"].as_u64().unwrap();
+    let elements: [u64; 4] = m["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_u64().unwrap())
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let siblings: [F; 3] = dec_vec(m["siblings"].as_array().unwrap()).try_into().unwrap();
+    let bits: [u64; 3] =
+        m["bits"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect::<Vec<_>>().try_into().unwrap();
+    let root = decimal_to_f(m["root"].as_str().unwrap());
+
+    // (1) forged public root
+    let witness = C1Witness::build(site, idx, elements, siblings, bits);
+    let circuit = C1Circuit { witness };
+    let prover = MockProver::<F>::run(10, &circuit, vec![vec![root + f(1)]]).expect("synthesis");
+    assert!(prover.verify().is_err(), "forged root must be rejected");
+
+    // (2) flipped path bit: witness internally consistent but roots a different tree
+    let flipped = [if bits[0] == 0 { 1 } else { 0 }, bits[1], bits[2]];
+    let witness = C1Witness::build(site, idx, elements, siblings, flipped);
+    assert_ne!(witness.root(), root, "flipped bit must change the recomputed root");
+    let circuit = C1Circuit { witness };
+    let prover = MockProver::<F>::run(10, &circuit, vec![vec![root]]).expect("synthesis");
+    assert!(prover.verify().is_err(), "flipped path bit must be rejected");
+
+    // (3) tampered sibling hash
+    let tampered = [siblings[0] + f(1), siblings[1], siblings[2]];
+    let witness = C1Witness::build(site, idx, elements, tampered, bits);
+    assert_ne!(witness.root(), root, "tampered sibling must change the recomputed root");
+    let circuit = C1Circuit { witness };
+    let prover = MockProver::<F>::run(10, &circuit, vec![vec![root]]).expect("synthesis");
+    assert!(prover.verify().is_err(), "tampered sibling must be rejected");
 }
