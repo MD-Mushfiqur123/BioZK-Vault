@@ -35,3 +35,9 @@ jobs:
       - name: Real IPA prover roundtrips (serial: memory-heavy)
         run: cargo test --release --test ipa_roundtrip -- --test-threads=1
         working-directory: circuits
+      - name: Production-shape C2 (serial: memory-heavy)
+        run: cargo test --release --test production_shape -- --test-threads=1
+        working-directory: circuits
+      - name: Folding / IVC unit tests
+        run: cargo test --release -p biozk-circuits --lib folding
+        working-directory: circuits
