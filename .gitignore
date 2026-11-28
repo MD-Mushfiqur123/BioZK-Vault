@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+target/
+*.egg-info/
+.ipynb_checkpoints/
+results/
+data/cache/
+.cargo/
