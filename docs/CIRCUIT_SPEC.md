@@ -5,6 +5,29 @@ Stage-2 implementation target. The reference Python semantics in
 operation to gates and lookups. Constraint-count estimates are included
 per module and must be re-measured once the circuits compile.
 
+## Implementation status (Stage 2, `circuits/biozk-circuits`)
+
+- **Field:** `pallas::Scalar` (Fq ~ 2^254.6) with zcash
+  `halo2_proofs 0.3.5` from crates.io. All gadgets are field-agnostic
+  and only require the scalar field to exceed 2^252; swapping to BN254
+  (pse fork + halo2curves) is a backend change, not a circuit redesign.
+- **Implemented and MockProver-verified against Python-exported
+  vectors** (`tools/export_vectors.py` ->
+  `circuits/biozk-circuits/vectors/vectors.json`, tests in
+  `circuits/biozk-circuits/tests/cross_check.rs`):
+  - C0 lane decomposition (`lane.rs`): 126-base chain, digit lookup,
+    strict-bound closure, instance binding; rejects elements >= 4^126.
+  - C2 gadgets (`divclip.rs` over the single-column constraint arena
+    `arena.rs`): floor-division by constant (Python `//` semantics) and
+    symmetric clip with a two-sided indicator; composed tiny training
+    step (`step.rs`, D_IN=4, OUT_F=3, RANK=2, BATCH=2) proving forward,
+    gradients, quantized updates, and the norm bound end-to-end.
+  - C3 norm bound (`norm.rs`): signed decomposition, 16-bit limbs,
+    running sum, 3-limb final decomposition equivalent to total < 2^40.
+- **Not yet implemented:** C1 provenance circuit (Poseidon2),
+  folding/IVC (Nova/Sangria), ICICLE GPU prover, production-shape C2,
+  real IPA proof roundtrip (currently MockProver only).
+
 ## C0 — Packing & Range Constraint
 
 - Advice columns: 126 packed bases per row? No — one field element per
