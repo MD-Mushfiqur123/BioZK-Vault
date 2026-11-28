@@ -7,10 +7,14 @@ per module and must be re-measured once the circuits compile.
 
 ## Implementation status (Stage 2, `circuits/biozk-circuits`)
 
-- **Field:** `pallas::Scalar` (Fq ~ 2^254.6) with zcash
-  `halo2_proofs 0.3.5` from crates.io. All gadgets are field-agnostic
-  and only require the scalar field to exceed 2^252; swapping to BN254
-  (pse fork + halo2curves) is a backend change, not a circuit redesign.
+- **Field:** `pallas::Scalar` (Fq = 2^254.02-class prime,
+  0x40000000000000000000000000000000224698fc0994a8dd8c46eb2100000001)
+  with zcash `halo2_proofs 0.3.5` from crates.io. All gadgets are
+  field-agnostic and only require the scalar field to exceed 2^252;
+  swapping to BN254 (pse fork + halo2curves) is a backend change, not a
+  circuit redesign.
+  NOTE: the Poseidon2 parameters are pinned to this exact modulus — read
+  back from the crate, not assumed from literature.
 - **Implemented and MockProver-verified against Python-exported
   vectors** (`tools/export_vectors.py` ->
   `circuits/biozk-circuits/vectors/vectors.json`, tests in
@@ -24,9 +28,21 @@ per module and must be re-measured once the circuits compile.
     gradients, quantized updates, and the norm bound end-to-end.
   - C3 norm bound (`norm.rs`): signed decomposition, 16-bit limbs,
     running sum, 3-limb final decomposition equivalent to total < 2^40.
-- **Not yet implemented:** C1 provenance circuit (Poseidon2),
-  folding/IVC (Nova/Sangria), ICICLE GPU prover, production-shape C2,
-  real IPA proof roundtrip (currently MockProver only).
+  - C1 provenance circuit (`c1.rs` + software `poseidon2.rs`): Poseidon2
+    (t=5, alpha=5, R_F=8, R_P=60, M_E = circ(2,1,1,1,1), M_I = diag + J)
+    Merkle inclusion over the circuit field — 2 leaf-sponge absorbs + 3
+    node hashes with path-bit selection, one selector per round, round
+    constants embedded as gate constants from frozen
+    `vectors/poseidon2_params.json` (transparent SHA-256 counter
+    derivation in `tools/gen_poseidon2_params.py`), public root bound to
+    the instance column; rejects forged roots, flipped path bits, and
+    tampered siblings. Python reference: `biozk.poseidon2`.
+- **Not yet implemented:** folding/IVC (Nova/Sangria), ICICLE GPU
+  prover, production-shape C2, real IPA proof roundtrip (currently
+  MockProver only), in-circuit Ed25519 manifest verification
+  (documented C1 deviation: signature stays outside the circuit; the
+  circuit proves knowledge of the leaf preimage whose root appears in
+  the signed manifest).
 
 ## C0 — Packing & Range Constraint
 
