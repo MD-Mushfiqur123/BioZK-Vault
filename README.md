@@ -1,15 +1,18 @@
 # BioZK-Vault
 
 Verifiable, privacy-preserving federated fine-tuning of genomic foundation
-models. Stage 1 reference implementation: the integer-exact, auditable
-semantics that the Stage-2 Halo2 circuits prove.
+models. Stage 1 reference implementation (integer-exact, auditable
+semantics), Stage 2 Halo2 circuits, and the Stage 3 experimental harness.
 
 ## Quickstart
 
 ```bash
 pip install numpy cryptography pytest
-python -m pytest tests/ -q          # 21 tests
+python -m pytest tests/ -q          # 33 tests (reference + experiments)
 PYTHONPATH=. python benches/demo.py # end-to-end: 3 silos, provenance, masked agg, attacks
+python -m experiments.run_experiments --smoke  # five-arm federated harness
+
+cd circuits && cargo test           # 6 cross-checks: circuits == Python vectors
 ```
 
 ## Layout
@@ -18,6 +21,9 @@ PYTHONPATH=. python benches/demo.py # end-to-end: 3 silos, provenance, masked ag
 - `biozk/provenance.py` — domain-separated Merkle commitments, Ed25519-signed cohort manifests
 - `biozk/qlora.py` — integer fixed-point LoRA (scale S=2^8), bounded SGD (||step||^2 <= tau^2, no sqrt)
 - `biozk/protocol.py` — pairwise-masked aggregation + integrity gates (signature / inclusion / norm bound)
+- `circuits/` — Rust workspace: Halo2 (pallas, zcash halo2_proofs 0.3.5) circuits C0/C2-gadgets/C3 with MockProver cross-checks against Python-exported vectors
+- `experiments/` — five-arm harness (centralized / FedAvg / DP-FedAvg / TEE / BioZK-Vault), MIA + reference-informed reconstruction + 4 poisoning strategies, AUPRC/AUROC endpoints in pure numpy
+- `tools/export_vectors.py` — integer-exact Python -> JSON test vectors for the circuits
 - `docs/CIRCUIT_SPEC.md` — Plonkish gate/lookup layout for the Stage-2 circuits
 - `docs/EXPERIMENTAL_PROTOCOL.md` — pre-registered evaluation design
 - `paper/PAPER_DRAFT.md`, `paper/FIGURES.md`, `paper/REBUTTAL_SHIELD.md` — manuscript artifacts
@@ -33,6 +39,9 @@ PYTHONPATH=. python benches/demo.py # end-to-end: 3 silos, provenance, masked ag
 
 ## Roadmap
 
-- Stage 2: Halo2 circuits (C0-C3) + folding; ICICLE-backed prover
-- Stage 3: 1000G/TCGA silo experiments per `docs/EXPERIMENTAL_PROTOCOL.md`
-- Stage 4: manuscript finalization per `paper/PAPER_DRAFT.md`
+- [x] Stage 1: reference implementation (packing, provenance, bounded LoRA, masked aggregation)
+- [x] Stage 2 (core): C0 lane decomposition, C2 floor-div/clip gadgets + composed training step, C3 norm bound — all MockProver-verified against Python vectors (pallas field; BN254 swap is a backend change)
+- [x] Stage 3 (core): five-arm experimental harness with privacy/integrity attacks and rare-bin AUPRC endpoints; synthetic panels + optional IGSR VCF loader
+- [ ] Stage 2 (remaining): C1 provenance circuit (Poseidon2), folding/IVC (Nova/Sangria), ICICLE GPU prover, production-shape C2, real IPA proof roundtrip
+- [ ] Stage 3 (full): 1000G/TCGA real-data runs per `docs/EXPERIMENTAL_PROTOCOL.md`, paper-scale seeds
+- [ ] Stage 4: manuscript finalization per `paper/PAPER_DRAFT.md`
