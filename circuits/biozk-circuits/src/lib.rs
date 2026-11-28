@@ -29,6 +29,7 @@ pub mod lane;
 pub mod norm;
 pub mod poseidon2;
 pub mod folding;
+pub mod gpu;
 pub mod proofs;
 pub mod step;
 
