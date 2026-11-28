@@ -28,6 +28,7 @@ pub mod divclip;
 pub mod lane;
 pub mod norm;
 pub mod poseidon2;
+pub mod folding;
 pub mod proofs;
 pub mod step;
 
