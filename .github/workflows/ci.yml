@@ -32,10 +32,10 @@ jobs:
       - name: Cross-check circuits against Python vectors
         run: cargo test --release --test cross_check
         working-directory: circuits
-      - name: Real IPA prover roundtrips (serial: memory-heavy)
+      - name: "Real IPA prover roundtrips (serial, memory-heavy)"
         run: cargo test --release --test ipa_roundtrip -- --test-threads=1
         working-directory: circuits
-      - name: Production-shape C2 (serial: memory-heavy)
+      - name: "Production-shape C2 (serial, memory-heavy)"
         run: cargo test --release --test production_shape -- --test-threads=1
         working-directory: circuits
       - name: Folding / IVC unit tests
