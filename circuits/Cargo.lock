@@ -21,6 +21,7 @@ dependencies = [
  "ff",
  "halo2_proofs",
  "pasta_curves",
+ "rand_core",
  "serde_json",
 ]
 

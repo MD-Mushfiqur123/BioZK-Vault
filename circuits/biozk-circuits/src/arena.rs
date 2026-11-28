@@ -3,8 +3,9 @@
 //!
 //! Every scalar variable occupies one row of one advice column. Constraints
 //! are linear combinations plus degree-2 product terms anchored at a row;
-//! all references are rotations within the same column. Two gated lookups
-//! provide 16-bit and 8-bit range checks.
+//! all references are rotations within the same column. One gated lookup
+//! provides 8-bit range checks; 16-bit range checks decompose the variable
+//! into two base-256 limbs, each range-checked over the 8-bit table.
 //!
 //! The plan is deterministic per shape, so `configure` rebuilds it via the
 //! `PlanProvider` trait and emits real gate expressions for every constraint.
@@ -40,10 +41,14 @@ impl Cons {
 pub struct ArenaPlan {
     pub names: Vec<String>,
     pub cons: Vec<Cons>,
-    pub r16_rows: Vec<usize>,
     pub r8_rows: Vec<usize>,
     pub inst_vars: Vec<usize>,
     pub zero: usize,
+    /// (parent, lo_child, hi_child) for every 16-bit value decomposed into
+    /// base-256 limbs; `synthesize` derives the limb witnesses from the
+    /// parent's i64 value.
+    pub derived: Vec<(usize, usize, usize)>,
+    next_anchor: usize,
 }
 
 impl ArenaPlan {
@@ -58,25 +63,48 @@ impl ArenaPlan {
         self.names.len() - 1
     }
 
+    /// Every constraint gets its own anchor row. With the previous
+    /// max-var-row anchoring, hundreds of selectors activated on the same
+    /// late rows, and halo2's selector compression could not pack them,
+    /// blowing up the number of committed fixed columns (and real-prover
+    /// memory) — MockProver hid this. Distinct anchors keep activations
+    /// row-disjoint so the selectors compress into a handful of columns.
+    fn next_anchor(&mut self) -> usize {
+        let a = self.next_anchor;
+        self.next_anchor += 1;
+        a
+    }
+
     pub fn push_const(&mut self, name: &str, value: i64) -> usize {
         let v = self.push(name);
-        self.cons.push(Cons::Lin { anchor: v, terms: vec![(1, v)], const_term: -(value as i128) });
+        let anchor = self.next_anchor();
+        self.cons.push(Cons::Lin { anchor, terms: vec![(1, v)], const_term: -(value as i128) });
         v
     }
 
     pub fn lin(&mut self, terms: Vec<(i64, usize)>, const_term: i128) {
-        let anchor = terms.iter().map(|(_, v)| *v).max().expect("non-empty terms");
+        let anchor = self.next_anchor();
         self.cons.push(Cons::Lin { anchor, terms, const_term });
     }
 
     pub fn quad(&mut self, prods: Vec<(i64, usize, usize)>, terms: Vec<(i64, usize)>, const_term: i128) {
-        let mut anchor = terms.iter().map(|(_, v)| *v).max().unwrap_or(0);
-        anchor = anchor.max(prods.iter().flat_map(|(_, a, b)| [*a, *b]).max().unwrap_or(0));
+        let anchor = self.next_anchor();
         self.cons.push(Cons::QuadSum { anchor, prods, terms, const_term });
     }
 
+    /// 16-bit range check via base-256 limb decomposition. A dedicated
+    /// 65536-row table would force k >= 17 and, with hundreds of
+    /// constraints, blow past available memory in the real prover (each
+    /// constraint's evaluation is materialized as an 8n-cell polynomial).
+    /// Two 8-bit lookups keep the table at 256 rows.
     pub fn range16(&mut self, var: usize) {
-        self.r16_rows.push(var);
+        let name = self.names[var].clone();
+        let lo = self.push(&format!("{name}.lo"));
+        let hi = self.push(&format!("{name}.hi"));
+        self.lin(vec![(1, var), (-1, lo), (-256, hi)], 0);
+        self.range8(lo);
+        self.range8(hi);
+        self.derived.push((var, lo, hi));
     }
 
     pub fn range8(&mut self, var: usize) {
@@ -96,12 +124,9 @@ pub trait PlanProvider {
 pub struct ArenaConfig {
     v: Column<Advice>,
     inst: Column<Instance>,
-    _t16: TableColumn,
     _t8: TableColumn,
     s_cons: Vec<Selector>,
-    q16: Column<Advice>,
     q8: Column<Advice>,
-    s_req16: Selector,
     s_req8: Selector,
 }
 
@@ -113,22 +138,14 @@ impl ArenaConfig {
     fn configure_with_plan(meta: &mut ConstraintSystem<F>, plan: &ArenaPlan) -> Self {
         let v = meta.advice_column();
         let inst = meta.instance_column();
-        let t16 = meta.lookup_table_column();
         let t8 = meta.lookup_table_column();
         let s_cons: Vec<Selector> = (0..plan.cons.len()).map(|_| meta.selector()).collect();
-        let q16 = meta.advice_column();
         let q8 = meta.advice_column();
-        let s_req16 = meta.selector();
         let s_req8 = meta.selector();
 
         meta.enable_equality(v);
         meta.enable_equality(inst);
 
-        meta.create_gate("arena-req16-gate", |meta| {
-            let req16 = meta.query_selector(s_req16);
-            let q16 = meta.query_advice(q16, Rotation::cur());
-            vec![req16 * (q16 - Expression::Constant(F::ONE))]
-        });
         meta.create_gate("arena-req8-gate", |meta| {
             let req8 = meta.query_selector(s_req8);
             let q8 = meta.query_advice(q8, Rotation::cur());
@@ -167,26 +184,15 @@ impl ArenaConfig {
         }
 
         meta.lookup(|meta| {
-            let q = meta.query_advice(q16, Rotation::cur());
-            let x = meta.query_advice(v, Rotation::cur());
-            vec![(q * x, t16)]
-        });
-        meta.lookup(|meta| {
             let q = meta.query_advice(q8, Rotation::cur());
             let x = meta.query_advice(v, Rotation::cur());
             vec![(q * x, t8)]
         });
 
-        Self { v, inst, _t16: t16, _t8: t8, s_cons, q16, q8, s_req16, s_req8 }
+        Self { v, inst, _t8: t8, s_cons, q8, s_req8 }
     }
 
     fn load_tables(&self, layouter: &mut impl Layouter<F>) -> Result<(), Error> {
-        layouter.assign_table(|| "t16", |mut table| {
-            for i in 0..(1u64 << 16) {
-                table.assign_cell(|| "v", self._t16, i as usize, || Value::known(f(i)))?;
-            }
-            Ok(())
-        })?;
         layouter.assign_table(|| "t8", |mut table| {
             for i in 0..(1u64 << 8) {
                 table.assign_cell(|| "v", self._t8, i as usize, || Value::known(f(i)))?;
@@ -240,45 +246,47 @@ impl<P: PlanProvider> Circuit<F> for ArenaCircuit<P> {
         config.load_tables(&mut layouter)?;
         let plan = P::build_plan();
         let n = plan.names.len();
-        let mut witness: Vec<Value<F>> = (0..n).map(|_| Value::unknown()).collect();
-        witness[plan.zero] = Value::known(F::ZERO);
+        let mut vals: Vec<i64> = vec![0i64; n];
         for (i, w) in self.witness.iter().take(n).enumerate() {
             if i != plan.zero {
-                witness[i] = Value::known(signed_to_f(*w));
+                vals[i] = *w;
             }
         }
+        for &(parent, lo, hi) in plan.derived.iter() {
+            let w = vals[parent];
+            vals[lo] = w & 0xFF;
+            vals[hi] = (w >> 8) & 0xFF;
+        }
+        let mut witness: Vec<Value<F>> = vals.iter().map(|&w| Value::known(signed_to_f(w))).collect();
+        witness[plan.zero] = Value::known(F::ZERO);
 
         layouter.assign_region(
             || "arena",
             |mut region: Region<'_, F>| {
+                let mut cells = Vec::with_capacity(n);
                 for (i, w) in witness.iter().enumerate() {
-                    region.assign_advice(|| "v", config.v, i, || *w)?;
+                    cells.push(region.assign_advice(|| "v", config.v, i, || *w)?);
                 }
                 for (k, cons) in plan.cons.iter().enumerate() {
                     config.s_cons[k].enable(&mut region, cons.anchor())?;
-                }
-                for &r in plan.r16_rows.iter() {
-                    region.assign_advice(|| "q16", config.q16, r, || Value::known(F::ONE))?;
-                    config.s_req16.enable(&mut region, r)?;
                 }
                 for &r in plan.r8_rows.iter() {
                     region.assign_advice(|| "q8", config.q8, r, || Value::known(F::ONE))?;
                     config.s_req8.enable(&mut region, r)?;
                 }
+                for (offset, &var) in plan.inst_vars.iter().enumerate() {
+                    let pub_cell = region.assign_advice_from_instance(
+                        || "pub",
+                        config.inst,
+                        offset,
+                        config.v,
+                        n + offset,
+                    )?;
+                    region.constrain_equal(cells[var].cell(), pub_cell.cell())?;
+                }
                 Ok(())
             },
         )?;
-
-        for (offset, &var) in plan.inst_vars.iter().enumerate() {
-            let w = self.witness.get(var).copied().unwrap_or(0);
-            let cell = layouter.assign_region(
-                || "inst-copy",
-                |mut region: Region<'_, F>| {
-                    region.assign_advice(|| "v", config.v, var, || Value::known(signed_to_f(w)))
-                },
-            )?;
-            layouter.constrain_instance(cell.cell(), config.inst, offset)?;
-        }
         Ok(())
     }
 }

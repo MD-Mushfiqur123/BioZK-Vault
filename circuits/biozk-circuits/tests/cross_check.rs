@@ -31,6 +31,14 @@ fn mat_f(v: &Vec<Vec<serde_json::Value>>) -> Vec<Vec<i64>> {
 /// prints the first violations with variable names so witness/plan
 /// mismatches are debuggable without the field prover.
 fn report_cons_violations(plan: &ArenaPlan, wv: &[i64], label: &str) {
+    let mut full = wv.to_vec();
+    full.resize(plan.names.len(), 0);
+    for &(parent, lo, hi) in plan.derived.iter() {
+        let w = full[parent];
+        full[lo] = w & 0xFF;
+        full[hi] = (w >> 8) & 0xFF;
+    }
+    let wv: &[i64] = &full;
     let mut bad = 0usize;
     for (k, c) in plan.cons.iter().enumerate() {
         let ev = |v: usize| wv[v] as i128;
@@ -138,14 +146,14 @@ fn c2_clip_gadget_matches_python_clip() {
         witness[1] = t;
         witness[2..].copy_from_slice(&ws);
         let circuit = ArenaCircuit::<ClipTestCase>::new(witness.clone());
-        let prover = MockProver::<F>::run(17, &circuit, vec![vec![signed_to_f(c)]])
+        let prover = MockProver::<F>::run(11, &circuit, vec![vec![signed_to_f(c)]])
             .expect("synthesis");
         prover.verify().expect(&format!("clip should accept t={t}"));
 
         let mut bad = witness.clone();
         bad[18] += 1;
         let circuit = ArenaCircuit::<ClipTestCase>::new(bad);
-        let prover = MockProver::<F>::run(17, &circuit, vec![vec![signed_to_f(c)]]).expect("synthesis");
+        let prover = MockProver::<F>::run(11, &circuit, vec![vec![signed_to_f(c)]]).expect("synthesis");
         assert!(prover.verify().is_err(), "tampered clip output must be rejected for t={t}");
     }
 }
@@ -156,7 +164,7 @@ fn c2_floordiv_gadget_matches_python() {
         let (q, r) = python_floor_div(x, FLOORDIV_TEST_C as i64);
         let witness = vec![0, x, q, r];
         let circuit = ArenaCircuit::<FloorDivTestCase>::new(witness);
-        let prover = MockProver::<F>::run(17, &circuit, vec![vec![signed_to_f(q), signed_to_f(r)]])
+        let prover = MockProver::<F>::run(11, &circuit, vec![vec![signed_to_f(q), signed_to_f(r)]])
             .expect("synthesis");
         prover.verify().expect(&format!("floordiv should accept x={x}"));
         // Verify Python floor semantics: q*S2 + r == x with 0 <= r < S2.
@@ -213,7 +221,7 @@ fn c2_composed_step_matches_python() {
         report_cons_violations(&biozk_circuits::step::build_layout().plan, &witness, case["name"].as_str().unwrap());
 
         let circuit = StepCircuit::new(witness.clone());
-        let prover = MockProver::<F>::run(17, &circuit, vec![inst_f.clone()]).expect("synthesis");
+        let prover = MockProver::<F>::run(11, &circuit, vec![inst_f.clone()]).expect("synthesis");
         prover
             .verify()
             .expect(&format!("composed step should accept {}", case["name"]));
@@ -231,7 +239,7 @@ fn c2_composed_step_matches_python() {
                 v
             };
             let circuit = StepCircuit::new(bad_witness);
-            let prover = MockProver::<F>::run(17, &circuit, vec![bad_inst]).expect("synthesis");
+            let prover = MockProver::<F>::run(11, &circuit, vec![bad_inst]).expect("synthesis");
             assert!(prover.verify().is_err(), "tampered y must be rejected for {}", case["name"]);
         }
     }
