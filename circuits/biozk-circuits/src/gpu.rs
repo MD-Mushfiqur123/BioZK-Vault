@@ -28,18 +28,45 @@ mod imp {
         msm::{msm, MSMConfig},
         ntt::{initialize_domain, ntt, get_root_of_unity, NTTConfig, NTTDir, NTTInitDomainConfig},
         traits::GenerateRandom,
-        field::Field,
         bignum::BigNum,
     };
+    use icicle_core::ecntt::Projective as _;
     use icicle_runtime::memory::{IntoIcicleSlice, IntoIcicleSliceMut};
     use icicle_runtime::{self, Device};
 
-    /// Load the ICICLE backend and select CUDA when available. Returns the
-    /// acceleration mode actually in effect.
+    /// Tiny NTT roundtrip on the currently selected device; used to verify a
+    /// CUDA backend actually works before committing the sweep to it.
+    fn device_smoke_ok() -> bool {
+        let n = 8usize;
+        let root = match get_root_of_unity::<ScalarField>(n as u64) {
+            Ok(r) => r,
+            Err(_) => return false,
+        };
+        if initialize_domain(root, &NTTInitDomainConfig::default()).is_err() {
+            return false;
+        }
+        let scalars = ScalarField::generate_random(n);
+        let mut out = vec![ScalarField::zero(); n];
+        ntt(
+            scalars.into_slice(),
+            NTTDir::kForward,
+            &NTTConfig::<ScalarField>::default(),
+            out.into_slice_mut(),
+        )
+        .is_ok()
+    }
+
+    /// Load the ICICLE backend and select CUDA when it actually works.
+    /// Returns the acceleration mode in effect ("cuda" or "cpu"); a CUDA
+    /// device that fails the smoke test (bad backend install, driver
+    /// mismatch) degrades to the CPU backend instead of panicking.
     pub fn init() -> &'static str {
         let _ = icicle_runtime::load_backend_from_env_or_default();
         let gpu = Device::new("CUDA", 0);
-        if icicle_runtime::is_device_available(&gpu) {
+        if icicle_runtime::is_device_available(&gpu)
+            && icicle_runtime::set_device(&gpu).is_ok()
+            && device_smoke_ok()
+        {
             icicle_runtime::set_device(&gpu).expect("set CUDA device");
             "cuda"
         } else {
@@ -62,7 +89,8 @@ mod imp {
         let scalars = ScalarField::generate_random(n as usize);
         let points = G1Affine::generate_random(n as usize);
 
-        let root = get_root_of_unity::<ScalarField>(n);
+        let root =
+            get_root_of_unity::<ScalarField>(n).expect("root of unity (n must be a power of two)");
         initialize_domain(root, &NTTInitDomainConfig::default()).expect("init NTT domain");
         let ntt_cfg = NTTConfig::<ScalarField>::default();
         let mut ntt_out = vec![ScalarField::zero(); n as usize];
@@ -70,19 +98,19 @@ mod imp {
         let mut msm_out = vec![G1Projective::zero(); 1];
         let msm_run = || {
             msm(
-                &scalars.into_slice(),
-                &points.into_slice(),
+                scalars.into_slice(),
+                points.into_slice(),
                 &MSMConfig::default(),
-                &mut msm_out.into_slice_mut(),
+                msm_out.into_slice_mut(),
             )
             .expect("MSM failed")
         };
         let ntt_run = || {
             ntt(
-                &scalars.into_slice(),
+                scalars.into_slice(),
                 NTTDir::kForward,
                 &ntt_cfg,
-                &mut ntt_out.into_slice_mut(),
+                ntt_out.into_slice_mut(),
             )
             .expect("NTT failed")
         };
